@@ -62,6 +62,8 @@ class AllExecutions(calculon.CommandLine):
                     help='Don\'t give failure status when no good execution exists')
     sp.add_argument('-f', '--fused_activation', type=arg_true_false_all,
                     default='true', help='Mode of fused activation')
+    sp.add_argument('--training', type=arg_true_false_all, default='false',
+                    help='Workload type: true=training, false=inference, all=both')
 
   @staticmethod
   def execution_fields():
@@ -85,7 +87,8 @@ class AllExecutions(calculon.CommandLine):
         last += data_par
 
   @staticmethod
-  def all_executions(app, syst, num_procs, max_batch_size, datatype, fused_activation):
+  def all_executions(app, syst, num_procs, max_batch_size, datatype,
+                     fused_activation, training):
     has_mem2 = syst.mem2.capacity > 0
     num_nets = syst.num_networks
     count = 0
@@ -98,37 +101,50 @@ class AllExecutions(calculon.CommandLine):
           batch_size = AllExecutions.get_batch_size(dp, max_batch_size)
           if batch_size is None:
             continue
-          for activation_recompute in ['full', 'attn_only', 'none']:
-            for optimizer_sharding in pick(dp>1, [True, False], [False]):
-              for tensor_par_comm_type in ['ar', 'p2p_rs_ag', 'rs_ag']:
-                can_redo = Llm.can_redo_ag(tensor_par_comm_type,
-                                           activation_recompute)
-                for seq_par_ag_redo in pick(can_redo, [True, False], [False]):
-                  for data_par_overlap in pick(dp>1, [True, False], [False]):
-                    for tensor_par_overlap in pick(tp>1, ['none', 'ring', 'pipe'], ['none']):
-                      for weight_offload in pick(has_mem2, [True, False], [False]):
-                        if activation_recompute == 'full' or not has_mem2:
-                          activations_offloads = [False]
-                        else:
-                          activations_offloads = [True, False]
-                        for activations_offload in activations_offloads:
-                          for optimizer_offload in pick(has_mem2, [True, False],
-                                                        [False]):
-                            for fused_act in fused_activation:
-                              for microbatch_size in Llm.get_valid_microbatch_sizes(
-                                  app.seq_size, tp, dp, batch_size, pp):
-                                for tn in pick(tp>1, range(num_nets), [0]):
-                                  for pn in pick(pp>1, range(num_nets), [0]):
-                                    for dn in pick(dp>1, range(num_nets), [0]):
-                                      yield (num_procs, tp, pp, dp, tn, pn, dn,
-                                             batch_size, microbatch_size, datatype,
-                                             fused_act, 'multihead', activation_recompute,
-                                             ppint, optimizer_sharding, tensor_par_comm_type,
-                                             tensor_par_overlap, seq_par_ag_redo,
-                                             data_par_overlap, weight_offload,
-                                             activations_offload, optimizer_offload,
-                                             True)
-                                      count += 1
+          for training_val in training:
+            for activation_recompute in pick(training_val,
+                                             ['full', 'attn_only', 'none'],
+                                             ['none']):
+              for optimizer_sharding in pick(dp>1 and training_val,
+                                             [True, False], [False]):
+                for tensor_par_comm_type in ['ar', 'p2p_rs_ag', 'rs_ag']:
+                  can_redo = Llm.can_redo_ag(tensor_par_comm_type,
+                                             activation_recompute)
+                  for seq_par_ag_redo in pick(can_redo, [True, False], [False]):
+                    for data_par_overlap in pick(dp>1 and training_val,
+                                                 [True, False], [False]):
+                      for tensor_par_overlap in pick(tp>1 and training_val,
+                                                     ['none', 'ring', 'pipe'],
+                                                     ['none']):
+                        for weight_offload in pick(has_mem2 and training_val,
+                                                   [True, False], [False]):
+                          if (activation_recompute == 'full' or not has_mem2
+                              or not training_val):
+                            activations_offloads = [False]
+                          else:
+                            activations_offloads = [True, False]
+                          for activations_offload in activations_offloads:
+                            for optimizer_offload in pick(
+                                has_mem2 and training_val, [True, False],
+                                [False]):
+                              for fused_act in fused_activation:
+                                for microbatch_size in \
+                                    Llm.get_valid_microbatch_sizes(
+                                        app.seq_size, tp, dp, batch_size, pp):
+                                  for tn in pick(tp>1, range(num_nets), [0]):
+                                    for pn in pick(pp>1, range(num_nets), [0]):
+                                      for dn in pick(dp>1, range(num_nets), [0]):
+                                        yield (num_procs, tp, pp, dp, tn, pn, dn,
+                                               batch_size, microbatch_size,
+                                               datatype, fused_act, 'multihead',
+                                               activation_recompute, ppint,
+                                               optimizer_sharding,
+                                               tensor_par_comm_type,
+                                               tensor_par_overlap,
+                                               seq_par_ag_redo, data_par_overlap,
+                                               weight_offload, activations_offload,
+                                               optimizer_offload, training_val)
+                                        count += 1
 
   @staticmethod
   def run_command(logger, args):
@@ -139,7 +155,7 @@ class AllExecutions(calculon.CommandLine):
 
     executions = list(AllExecutions.all_executions(
       app, syst, args.num_procs, args.max_batch_size, args.datatype,
-      args.fused_activation))
+      args.fused_activation, args.training))
     random.shuffle(executions)
     exe_count = len(executions)
     logger.info(f'Total executions: {exe_count}')
